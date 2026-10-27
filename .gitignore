@@ -1,0 +1,57 @@
+# --- Secrets: a credential in this repo is a defect -------------------------
+.env
+.env.*
+*.env
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+*_secret*.json
+secrets*.json
+credentials.json
+auth.json
+.netrc
+id_rsa*
+*.token
+token*
+*.tok
+
+# --- Python bytecode / build ----------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+
+# --- Node (safety — for future JS additions) -------------------------------
+node_modules/
+
+# --- Runtime-generated cache, logs, snapshots ------------------------------
+# cache/ holds 24h raw fetches (PII-scrubbed at write time, still not repo content)
+cache/
+/logs/*.log
+*.log
+*.snapshot.json
+
+# --- Local databases / scratch --------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.orig
+*.rej
+
+# --- Raw pre-scrub backups: NEVER commit (third-party contact PII inside) --
+.backup-*/
+
+# --- IDE / OS --------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
