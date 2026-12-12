@@ -70,6 +70,13 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 cd "$DEST_REPO"
+# DEST_REPO is env-overridable: refuse to commit/push anywhere but a gasho.tech clone.
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+   || ! git remote get-url origin 2>/dev/null | grep -q 'gasho\.tech'; then
+  log "ERROR: $DEST_REPO is not a gasho.tech clone; refusing to publish"
+  echo "ERROR: $DEST_REPO is not a gasho.tech clone; refusing to publish" >&2
+  exit 1
+fi
 # Always publish from main — a stray feature branch would strand the commit.
 if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
   if ! git checkout main; then
@@ -77,7 +84,11 @@ if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
     echo "ERROR: git checkout main failed in $DEST_REPO" >&2
     exit 1
   fi
-  git pull --rebase origin main || log "WARN: git pull --rebase origin main failed; continuing on local main"
+  if ! git pull --rebase origin main; then
+    log "ERROR: git pull --rebase origin main failed in $DEST_REPO"
+    echo "ERROR: git pull --rebase origin main failed in $DEST_REPO" >&2
+    exit 1
+  fi
 fi
 git add -- "$DEST_REL"
 if git diff --cached --quiet -- "$DEST_REL"; then

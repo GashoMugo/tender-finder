@@ -6,6 +6,7 @@ placeholder. Skeleton only — a human fills the substance.
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -78,9 +79,11 @@ def _as_amount(value) -> float | None:
     if value is None:
         return None
     try:
-        return float(str(value).replace(",", "").strip())
+        amount = float(str(value).replace(",", "").strip())
     except (TypeError, ValueError):
         return None
+    # "nan", "inf" and overflow ("1e400") parse as floats; never print them into a draft.
+    return amount if math.isfinite(amount) else None
 
 
 def _compliance_extract(rec) -> list[str]:
