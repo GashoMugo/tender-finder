@@ -11,7 +11,7 @@
 #   1. run tender_finder.py --json into a temp file
 #   2. validate it parses as JSON
 #   3. copy to gasho.tech/data/tenders-snapshot.json
-#   4. if the file changed in git: commit (gashotoxic) and push origin main
+#   4. if the file changed in git: commit (GashoMugo) and push origin main
 #      (on push rejection: git pull --rebase origin main, retry push once)
 #      if unchanged: log 'no change', exit 0
 #
@@ -24,8 +24,10 @@
 # Every publish is appended to logs/publish.log.
 set -euo pipefail
 
-ROOT="/home/gasho/workspace/gashotech/tender-finder"
-DEST_REPO="/home/gasho/workspace/gashotech/gasho.tech"
+# Paths derive from this script's location so the job runs from any clone;
+# override with ROOT=/path DEST_REPO=/path if the layout ever moves.
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+DEST_REPO="${DEST_REPO:-$ROOT/../gasho.tech}"
 DEST_REL="data/tenders-snapshot.json"
 DEST="$DEST_REPO/$DEST_REL"
 LOG="$ROOT/logs/publish.log"
@@ -70,8 +72,12 @@ fi
 cd "$DEST_REPO"
 # Always publish from main — a stray feature branch would strand the commit.
 if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
-  git checkout main >/dev/null 2>&1
-  git pull --rebase origin main >/dev/null 2>&1 || true
+  if ! git checkout main; then
+    log "ERROR: git checkout main failed in $DEST_REPO"
+    echo "ERROR: git checkout main failed in $DEST_REPO" >&2
+    exit 1
+  fi
+  git pull --rebase origin main || log "WARN: git pull --rebase origin main failed; continuing on local main"
 fi
 git add -- "$DEST_REL"
 if git diff --cached --quiet -- "$DEST_REL"; then
@@ -80,7 +86,7 @@ if git diff --cached --quiet -- "$DEST_REL"; then
   exit 0
 fi
 
-git -c user.name='gashotoxic' -c user.email='denismugo101@gmail.com' \
+git -c user.name='GashoMugo' -c user.email='denismugo101@gmail.com' \
   commit -m "data(tenders): refresh tender snapshot ($(date +%F))" -- "$DEST_REL"
 log "committed $DEST_REL"
 
