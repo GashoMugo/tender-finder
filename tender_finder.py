@@ -151,7 +151,11 @@ def main(argv=None) -> int:
     for i, s in enumerate(top_picks, 1):
         slug = re.sub(r"[^a-z0-9]+", "-", s.record.title.lower()).strip("-")[:60]
         path = os.path.join(cfg.dirs["drafts"], run_date, f"{i:02d}-{slug}.md")
-        write_draft(path, s.record, s.notes)
+        try:
+            write_draft(path, s.record, s.notes)
+        except Exception as exc:  # noqa: BLE001 — one bad record must not abort the run
+            log.warning("draft failed for %s (%s): %s", s.record.uid, path, exc)
+            continue
         draft_paths[s.record.uid] = os.path.relpath(path, ROOT)
         log.info("draft written: %s", path)
 

@@ -6,6 +6,7 @@ placeholder. Skeleton only — a human fills the substance.
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -69,11 +70,28 @@ def _capability_map(rec) -> list[tuple[str, str]]:
     return rows
 
 
+def _as_amount(value) -> float | None:
+    """Coerce a source-provided money value to float; None if unparseable.
+
+    Sources pass values through verbatim (e.g. "150,000.00"), so formatting
+    with :,.0f must never be applied to the raw record value.
+    """
+    if value is None:
+        return None
+    try:
+        amount = float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+    # "nan", "inf" and overflow ("1e400") parse as floats; never print them into a draft.
+    return amount if math.isfinite(amount) else None
+
+
 def _compliance_extract(rec) -> list[str]:
     items = list(COMPLIANCE_BASE)
     extra = []
-    if rec.signals.get("bid_security_value"):
-        extra.append(f"Bid security: KSh {rec.signals['bid_security_value']:,.0f} (from source record)")
+    bid_security = _as_amount(rec.signals.get("bid_security_value"))
+    if bid_security is not None:
+        extra.append(f"Bid security: KSh {bid_security:,.0f} (from source record)")
     if rec.signals.get("bid_security_percent"):
         extra.append(f"Bid security: {rec.signals['bid_security_percent']}% of tender sum (from source record)")
     if rec.signals.get("validity_days"):
