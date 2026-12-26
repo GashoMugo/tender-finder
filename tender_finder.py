@@ -23,6 +23,7 @@ sources degrade gracefully and are reported — never fabricated.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import os
 import re
@@ -36,6 +37,7 @@ from tf.config import load_config
 from tf.drafter import write_draft
 from tf.http_client import BudgetExceeded, HttpClient
 from tf.report import write_report
+from tf.safety import clean_field, sanitize_record
 from tf.schema import Scored, validate_record
 from tf.score import rank, score_record
 from tf.sources import SOURCES
@@ -125,22 +127,36 @@ def main(argv=None) -> int:
             "label": label,
             "status": result["status"],
             "records": len(recs),
-            "detail": " · ".join(detail_parts)[:400],
+            "detail": clean_field(" · ".join(detail_parts), 400),
         })
         log.info("source %s -> %s (%d records)", key, result["status"], len(recs))
 
     # ---- validate + score ----------------------------------------------
     valid: list[Scored] = []
+    # entries the adapters excluded carry raw source text into the report
+    excluded = [(clean_field(what, 500), why) for what, why in excluded]
     for rec in all_records:
-        problems = validate_record(rec)
-        if problems:
-            excluded.append((f"{rec.uid} ({rec.source_url})", "schema invalid: " + "; ".join(problems)))
-            log.warning("dropped invalid record %s: %s", rec.uid, problems)
-            continue
-        if not rec.deadline:
-            excluded.append((f"{rec.title} ({rec.source_url})", "no deadline — cannot rank"))
-            continue
-        valid.append(score_record(rec, run_date))
+        try:
+            as_sent = dataclasses.replace(rec)  # scoring reads the source's own words
+            reason = sanitize_record(rec, cfg)
+            if reason:
+                excluded.append((rec.uid, reason))
+                log.warning("dropped record %s: %s", rec.uid, reason)
+                continue
+            problems = validate_record(rec)
+            if problems:
+                excluded.append((f"{rec.uid} ({rec.source_url})", "schema invalid: " + "; ".join(problems)))
+                log.warning("dropped invalid record %s: %s", rec.uid, problems)
+                continue
+            if not rec.deadline:
+                excluded.append((f"{rec.title} ({rec.source_url})", "no deadline — cannot rank"))
+                continue
+            scored = score_record(as_sent, run_date)
+            scored.record = rec  # everything shown comes from the cleaned record
+            valid.append(scored)
+        except Exception as exc:  # noqa: BLE001 — one bad record must not abort the run
+            excluded.append((rec.uid, f"unreadable record: {exc.__class__.__name__}"))
+            log.warning("skipped record %s: %s", rec.uid, exc)
 
     ranked = rank(valid)
 

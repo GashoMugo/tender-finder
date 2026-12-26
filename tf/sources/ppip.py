@@ -92,7 +92,8 @@ def fetch(client, cfg) -> dict:
         try:
             payload = json.loads(res.body)
         except ValueError:
-            notes.append(f"page {page}: non-JSON body, skipping")
+            error = f"page {page}: non-JSON body"
+            notes.append(f"{error}, skipping")
             break
         items = payload.get("data") or []
         total_available = payload.get("total", total_available)
@@ -102,7 +103,8 @@ def fetch(client, cfg) -> dict:
             try:
                 records.append(parse_item(item, cfg.ppip_portal))
             except Exception as exc:  # one bad record must not kill the run
-                notes.append(f"record {item.get('id')} parse failed: {exc}")
+                ident = item.get("id") if isinstance(item, dict) else "?"
+                notes.append(f"record {ident} parse failed: {exc.__class__.__name__}")
         pages_done += 1
         if page < payload.get("last_page", page):
             import time

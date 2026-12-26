@@ -62,42 +62,45 @@ def fetch(client, cfg) -> dict:
         cutoff = (datetime.now() - timedelta(days=cfg.stale_days)).strftime("%Y-%m-%d")
         newest = None
         for p in posts:
-            title = strip_html((p.get("title") or {}).get("rendered", ""))
-            link = p.get("link") or base
-            pub = (p.get("date") or "")[:10]
-            newest = max(newest or pub, pub)
-            content = (p.get("content") or {}).get("rendered", "")
-            deadline, dnote = extract_deadline(f"{title}. {content}")
-            if pub and pub < cutoff:
-                excluded.append((f"{title} ({link})", f"stale: published {pub}, cutoff {cutoff}"))
-                continue
-            if not deadline:
-                excluded.append((f"{title} ({link})", f"no parseable deadline (published {pub})"))
-                continue
-            rec = TenderRecord(
-                uid=f"{SOURCE_KEY}:{label}:{p.get('id')}",
-                source=f"{SOURCE_KEY}:{label}",
-                source_url=link,
-                title=title,
-                buyer=buyer,
-                deadline=deadline,
-                published_at=pub or None,
-                category="Tender notice",
-                method=None,
-                ref=None,
-                venue=None,
-                description=strip_html(content)[:2000],
-                doc_urls=[],
-                signals={
-                    "pe_status": "Published on official county site",
-                    "pe_url": base,
-                    "tender_fee": 0,
-                    "is_reservation": False,
-                    "is_agpo": False,
-                },
-                deadline_note=dnote,
-            )
-            records.append(rec)
+            try:
+                title = strip_html((p.get("title") or {}).get("rendered", ""))
+                link = p.get("link") or base
+                pub = (p.get("date") or "")[:10]
+                newest = max(newest or pub, pub)
+                content = (p.get("content") or {}).get("rendered", "")
+                deadline, dnote = extract_deadline(f"{title}. {content}")
+                if pub and pub < cutoff:
+                    excluded.append((f"{title} ({link})", f"stale: published {pub}, cutoff {cutoff}"))
+                    continue
+                if not deadline:
+                    excluded.append((f"{title} ({link})", f"no parseable deadline (published {pub})"))
+                    continue
+                rec = TenderRecord(
+                    uid=f"{SOURCE_KEY}:{label}:{p.get('id')}",
+                    source=f"{SOURCE_KEY}:{label}",
+                    source_url=link,
+                    title=title,
+                    buyer=buyer,
+                    deadline=deadline,
+                    published_at=pub or None,
+                    category="Tender notice",
+                    method=None,
+                    ref=None,
+                    venue=None,
+                    description=strip_html(content)[:2000],
+                    doc_urls=[],
+                    signals={
+                        "pe_status": "Published on official county site",
+                        "pe_url": base,
+                        "tender_fee": 0,
+                        "is_reservation": False,
+                        "is_agpo": False,
+                    },
+                    deadline_note=dnote,
+                )
+                records.append(rec)
+            except Exception as exc:  # one bad post must not kill the run
+                notes.append(f"{label}: post skipped ({exc.__class__.__name__})")
         notes.append(
             f"{label}: category '{cat.get('slug')}' ({cat.get('count')} posts), "
             f"fetched {len(posts)}, newest {newest}, cutoff {cutoff}"

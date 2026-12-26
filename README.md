@@ -14,6 +14,7 @@ Project #2 of the Kenya Projects Pipeline. Built by GIMA for GashoTech.
       http_client.py            fetch w/ retries+backoff, 24h cache, robots.txt, budget
       schema.py                 TenderRecord + validation (no PII fields exist here)
       dates.py                  Kenyan date/deadline parsing
+      safety.py                 checks on third-party text and links
       score.py                  deterministic 5-dimension scorer (pure function)
       report.py                 reports/YYYY-MM-DD-tenders.md writer
       drafter.py                4-section bid skeletons for top picks
@@ -26,6 +27,7 @@ Project #2 of the Kenya Projects Pipeline. Built by GIMA for GashoTech.
     cache/                      24h raw-fetch cache (PII-scrubbed at write time)
     logs/last-run.log           every request/retry/cache-hit (cumulative evidence)
     tests/run_tests.py          determinism + schema + parsing tests (stdlib only)
+    tests/test_safety.py        input handling and publisher tests (offline)
     tests/retry_demo.py         retry/backoff evidence harness (local, no network)
 
 Data flow: source adapter -> TenderRecord -> validate -> score (pure) ->
@@ -38,6 +40,7 @@ guessed at.
     cd tender-finder
     python3 tender_finder.py        # ~100-110s cold cache, ~30s warm; 39-50 HTTP requests cold
     python3 tests/run_tests.py      # offline tests
+    python3 tests/test_safety.py    # input handling + publisher, offline
     python3 tests/retry_demo.py     # retry/backoff proof
 
 No installs (Python 3 stdlib only), no API keys, no accounts.
@@ -136,10 +139,24 @@ the JSON contract consumed by the gasho.tech site
 (`data/tenders-snapshot.json`).
 
 `scripts/publish-snapshot.sh [--dry-run]` runs the tool with `--json` to a temp
-file, copies it to `../gasho.tech/data/tenders-snapshot.json`, and (outside
-dry-run) commits + pushes when the file changed; `--dry-run` never commits or
-pushes. Every publish is logged to `logs/publish.log`. The user crontab runs it
-every 3 hours.
+file and publishes it to `data/tenders-snapshot.json` in the site repo. It uses
+its own clone of that repo (`DEST_REPO`, default `../gasho.tech`), which is
+hard-reset to `origin/main` on every run, so set it up once and use it for
+nothing else:
+
+    git clone https://github.com/GashoMugo/gasho.tech <dir>
+    git -C <dir> config publisher.owned true
+
+The script refuses a clone without that mark, pushes only the one snapshot
+commit it made, refuses an empty tender list, refuses a list under half the
+published one while a source that fed it is failing, holds a lock
+(`logs/publish.lock`) and stops after 15 minutes. `--dry-run` never commits or
+pushes. Every publish is logged to `logs/publish.log`; cron runs it every 3
+hours.
+
+**Source text checks** (`tf/safety.py`): shown fields are one line of at most 300
+characters, contact details and payment instructions are left out, links must be
+on the source's own site, and fetched replies are limited to 5 MB.
 
 **Cache override (documented):** the fetch cache TTL defaults to 24h but the
 publish schedule is 3h, so `publish-snapshot.sh` exports
