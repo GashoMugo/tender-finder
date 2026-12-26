@@ -43,7 +43,7 @@ def fetch(client, cfg) -> dict:
             # the index lists years; hop to the current year's issue list
             from datetime import datetime
             year = str(datetime.now().year)
-            year_link = re.findall(rf'href="([^"]*/gazettes/{year}[^"]*)"', html)
+            year_link = [h for h in re.findall(r'href="([^"]*)"', html) if f"/gazettes/{year}" in h]
             if year_link:
                 yurl = year_link[0]
                 yurl = yurl if yurl.startswith("http") else "https://kenyalaw.org" + yurl

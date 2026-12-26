@@ -3,34 +3,35 @@
 # the gasho.tech repo (data/tenders-snapshot.json) on main.
 #
 # Usage:
-#   scripts/publish-snapshot.sh            real publish (copy + commit + push)
-#   scripts/publish-snapshot.sh --dry-run  generate + copy + log only;
-#                                          NEVER commits or pushes.
+#   scripts/publish-snapshot.sh            real publish (commit + push)
+#   scripts/publish-snapshot.sh --dry-run  generate + copy into the publisher
+#                                          clone; NEVER commits or pushes.
+#
+# DEST_REPO (default: ../gasho.tech beside this checkout) must be a clone that
+# ONLY this job uses. It is hard-reset to origin/main on every run, so the
+# script refuses any clone not marked with:
+#   git -C <clone> config publisher.owned true
 #
 # Flow:
-#   1. run tender_finder.py --json into a temp file
-#   2. validate it parses as JSON
-#   3. copy to gasho.tech/data/tenders-snapshot.json
-#   4. if the file changed in git: commit (GashoMugo) and push origin main
-#      (on push rejection: git pull --rebase origin main, retry push once)
-#      if unchanged: log 'no change', exit 0
+#   1. take a lock; the whole run is limited to 15 minutes
+#   2. run tender_finder.py --json into a temp file
+#   3. refuse invalid JSON or an empty tender list
+#   4. reset the publisher clone to origin/main, copy the snapshot in
+#   5. if it changed: commit and push that one commit (on rejection: reset to
+#      the new origin/main, commit again, push once more)
 #
 # Cache freshness: the fetch cache TTL defaults to 24h but this runs every 3h,
-# so a publish run must never serve data older than the schedule. We therefore
-# export TENDERFINDER_CACHE_TTL_HOURS=3 here (documented env override) — cache
-# is still used, but only entries <= 3h old count as fresh; anything older is
-# refetched.
+# so we export TENDERFINDER_CACHE_TTL_HOURS=3 (documented env override).
 #
 # Every publish is appended to logs/publish.log.
 set -euo pipefail
 
-# Paths derive from this script's location so the job runs from any clone;
-# override with ROOT=/path DEST_REPO=/path if the layout ever moves.
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DEST_REPO="${DEST_REPO:-$ROOT/../gasho.tech}"
 DEST_REL="data/tenders-snapshot.json"
 DEST="$DEST_REPO/$DEST_REL"
 LOG="$ROOT/logs/publish.log"
+LIMIT="${PUBLISH_TIMEOUT:-900}"
 
 DRY_RUN=0
 case "${1:-}" in
@@ -42,78 +43,109 @@ esac
 mkdir -p "$ROOT/logs"
 MODE=$([ "$DRY_RUN" -eq 1 ] && echo dry-run || echo publish)
 log() { echo "$(date -Is) [$MODE] $*" >> "$LOG"; }
+die() { log "ERROR: $*"; echo "ERROR: $*" >&2; exit 1; }
+
+# Re-run ourselves under a lock and a hard time limit. -o keeps the lock out of
+# child processes, so a stray one cannot hold it after the run ends.
+if [ "${PUBLISH_LOCKED:-}" != 1 ]; then
+  rc=0
+  PUBLISH_LOCKED=1 flock -n -o -E 75 "$ROOT/logs/publish.lock" \
+    timeout --kill-after=10 "$LIMIT" bash "${BASH_SOURCE[0]}" "$@" || rc=$?
+  case "$rc" in
+    75) log "another run holds the lock; skipping" ;;
+    124|137) log "ERROR: run exceeded ${LIMIT}s and was stopped" ;;
+  esac
+  exit "$rc"
+fi
+unset PUBLISH_LOCKED
+
+# Refuse before doing any work: this clone gets hard-reset below.
+[ "$(git -C "$DEST_REPO" rev-parse --show-prefix 2>/dev/null || echo no)" = "" ] \
+  && git -C "$DEST_REPO" remote get-url origin 2>/dev/null | grep -q 'gasho\.tech' \
+  || die "$DEST_REPO is not a gasho.tech clone; refusing to publish"
+[ "$(git -C "$DEST_REPO" config --local --get publisher.owned || true)" = "true" ] \
+  || die "$DEST_REPO is not marked as the publisher's own clone; refusing to touch it"
 
 TMP="$(mktemp "${TMPDIR:-/tmp}/tenders-snapshot-XXXXXX.json")"
 trap 'rm -f "$TMP"' EXIT
 
 log "start: generating snapshot -> $TMP"
 export TENDERFINDER_CACHE_TTL_HOURS=3
-if ! python3 "$ROOT/tender_finder.py" --json "$TMP"; then
-  log "ERROR: tender_finder.py failed (exit $?)"
-  exit 1
-fi
+python3 "$ROOT/tender_finder.py" --json "$TMP" || die "tender_finder.py failed (exit $?)"
 
-if ! python3 -m json.tool "$TMP" > /dev/null 2>&1; then
-  log "ERROR: generated snapshot is not valid JSON: $TMP"
-  exit 1
-fi
+# An empty list means the sources failed; keep the last good page instead.
+python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("tenders") else 1)' "$TMP" \
+  || die "snapshot is not valid JSON or holds no tenders; nothing published"
 log "snapshot generated ($(wc -c < "$TMP") bytes)"
 
-mkdir -p "$DEST_REPO/data"
-cp "$TMP" "$DEST"
-log "copied snapshot to $DEST"
+cd "$DEST_REPO"
+# A source outage can leave a few tenders behind. Refuse the list only when it is
+# under half of what the page shows now AND a source that supplied records then
+# is not "ok" now. A small list from working sources is published, and sources
+# that supplied nothing last time are ignored.
+check_not_short() {
+  python3 - "$DEST_REL" "$TMP" <<'PY' || die "list is short and a source is failing; nothing published"
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        old = json.load(f)
+    before = len(old["tenders"])
+    supplied = {s["source"] for s in old["source_health"] if s["records"] > 0}
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(0)  # nothing usable to compare with
+with open(sys.argv[2]) as f:
+    new = json.load(f)
+failing = [s["source"] for s in new.get("source_health", [])
+           if s["source"] in supplied and s["status"] != "ok"]
+if failing and len(new["tenders"]) * 2 < before:
+    sys.exit(f"{len(new['tenders'])} tenders against {before} published; not ok: {', '.join(failing)}")
+PY
+}
 
+# Start from exactly what origin has: nothing left behind in this clone can ship.
+sync_and_copy() {
+  # A killed run can leave git locks. The clone is ours and we hold the run lock.
+  rm -f .git/index.lock .git/HEAD.lock .git/ORIG_HEAD.lock .git/packed-refs.lock \
+    .git/refs/heads/main.lock .git/refs/remotes/origin/main.lock
+  git fetch -q origin main || die "git fetch failed in $DEST_REPO"
+  git checkout -q -f -B main FETCH_HEAD || die "git checkout failed in $DEST_REPO"
+  git reset -q --hard FETCH_HEAD || die "git reset failed in $DEST_REPO"
+  BASE="$(git rev-parse HEAD)"
+  check_not_short
+  mkdir -p data
+  rm -f "$DEST_REL"  # never write through a symlink
+  cp "$TMP" "$DEST"
+  chmod 644 "$DEST"
+}
+
+# 0 = pushed or nothing to do, 1 = push rejected
+commit_and_push() {
+  git add -- "$DEST_REL" || die "git add failed"
+  if git diff --cached --quiet; then
+    log "no change"
+    echo "no change"
+    return 0
+  fi
+  git -c user.name='GashoMugo' -c user.email='denismugo101@gmail.com' \
+    commit -q -m "data(tenders): refresh tender snapshot ($(date +%F))"
+  [ "$(git rev-parse HEAD^)" = "$BASE" ] \
+    && [ "$(git diff --name-only "$BASE" HEAD)" = "$DEST_REL" ] \
+    || die "the commit holds more than the snapshot; not pushing"
+  git push -q origin HEAD:refs/heads/main || return 1
+  log "pushed origin main $(git rev-parse --short HEAD)"
+  echo "published: $DEST"
+}
+
+sync_and_copy
 if [ "$DRY_RUN" -eq 1 ]; then
-  log "dry-run: skipped commit/push"
+  log "dry-run: copied snapshot, skipped commit/push"
+  git status --short
   echo "dry-run complete: snapshot copied, nothing committed or pushed"
   exit 0
 fi
+commit_and_push && exit 0
 
-cd "$DEST_REPO"
-# DEST_REPO is env-overridable: refuse to commit/push anywhere but a gasho.tech clone.
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-   || ! git remote get-url origin 2>/dev/null | grep -q 'gasho\.tech'; then
-  log "ERROR: $DEST_REPO is not a gasho.tech clone; refusing to publish"
-  echo "ERROR: $DEST_REPO is not a gasho.tech clone; refusing to publish" >&2
-  exit 1
-fi
-# Always publish from main — a stray feature branch would strand the commit.
-if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
-  if ! git checkout main; then
-    log "ERROR: git checkout main failed in $DEST_REPO"
-    echo "ERROR: git checkout main failed in $DEST_REPO" >&2
-    exit 1
-  fi
-  if ! git pull --rebase origin main; then
-    log "ERROR: git pull --rebase origin main failed in $DEST_REPO"
-    echo "ERROR: git pull --rebase origin main failed in $DEST_REPO" >&2
-    exit 1
-  fi
-fi
-git add -- "$DEST_REL"
-if git diff --cached --quiet -- "$DEST_REL"; then
-  log "no change"
-  echo "no change"
-  exit 0
-fi
-
-git -c user.name='GashoMugo' -c user.email='denismugo101@gmail.com' \
-  commit -m "data(tenders): refresh tender snapshot ($(date +%F))" -- "$DEST_REL"
-log "committed $DEST_REL"
-
-if git push origin main; then
-  log "pushed origin main"
-  echo "published: $DEST"
-  exit 0
-fi
-
-log "push rejected; rebasing on origin main and retrying once"
-if git pull --rebase origin main && git push origin main; then
-  log "pushed origin main after rebase"
-  echo "published: $DEST"
-  exit 0
-fi
-
-log "ERROR: push failed after rebase retry"
-echo "ERROR: push failed after rebase retry" >&2
-exit 1
+log "push rejected; redoing the commit on the new origin/main once"
+sync_and_copy
+commit_and_push && exit 0
+die "push failed after one retry"

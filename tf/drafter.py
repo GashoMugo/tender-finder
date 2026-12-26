@@ -1,8 +1,10 @@
 """Bid drafter: writes a 4-section response skeleton per top pick.
 
 Sections (answer key): company profile, capability mapping to the tender's
-requirements, compliance checklist extracted from the tender, pricing
-placeholder. Skeleton only — a human fills the substance.
+requirements, compliance checklist extracted from the tender, pricing.
+
+The four section bodies are published on a public web page, so they hold no
+internal notes, search patterns or blank price rows.
 """
 from __future__ import annotations
 
@@ -20,11 +22,6 @@ engineering company.
   process automation, IT support and maintenance.
 - Delivery model: local team, agile sprints, documented handover, post-delivery
   support.
-- [ ] Confirm current registration details (AGPO/PPRA, tax compliance, KRA PIN,
-  business registration) before submission — attach certificates.
-- [ ] Attach company profile document (PDF) and 2-3 reference letters.
-
-> TODO(human): paste the official registered company profile text here.
 """
 
 REQUIREMENT_HINTS = re.compile(
@@ -41,7 +38,7 @@ COMPLIANCE_BASE = [
     "AGPO/PPRA registration certificate where applicable",
     "Bid security of the stated amount/form (see tender details above), if required",
     "Proof of financial capacity (bank statement / credit line) if requested",
-    "Technical specification compliance matrix (Section 2 of this skeleton)",
+    "Technical specification compliance matrix",
     "Manufacturer's authorization letters for quoted products, if applicable",
     "Signed confidentiality / non-collusion declaration",
     "Contact sheet: company address, phone, email (organisation-level contacts only)",
@@ -52,21 +49,27 @@ def _capability_map(rec) -> list[tuple[str, str]]:
     text = f"{rec.title} {rec.description}"
     rows = []
     mapping = [
-        (r"web|website|portal|online", "Web platform design, development & hosting (GashoTech core)"),
-        (r"software|application|system|erp|database|data", "Custom software & data systems (GashoTech core)"),
-        (r"cyber|security|surveillance|cctv", "Cybersecurity & security systems services"),
-        (r"automation|artificial intelligence|machine learning|\bai\b|smart", "AI & process automation (GashoTech core)"),
-        (r"network|broadband|internet|server", "Networks & infrastructure"),
-        (r"ict|computer|maintenance|support", "ICT equipment maintenance & technical support"),
-        (r"licen[cs]e", "Software licensing & renewals"),
-        (r"training|consultanc", "IT consultancy & training"),
-        (r"supply|delivery|installation", "Supply, delivery & installation management"),
+        (r"web|website|portal|online", "Web platform design, development & hosting (GashoTech core)",
+         "web, portal or online services"),
+        (r"software|application|system|erp|database|data", "Custom software & data systems (GashoTech core)",
+         "software, systems or data"),
+        (r"cyber|security|surveillance|cctv", "Cybersecurity & security systems services",
+         "security or surveillance"),
+        (r"automation|artificial intelligence|machine learning|ai\b|smart", "AI & process automation (GashoTech core)",
+         "automation, AI or smart systems"),
+        (r"network|broadband|internet|server", "Networks & infrastructure", "networks, internet or servers"),
+        (r"ict|computer|maintenance|support", "ICT equipment maintenance & technical support",
+         "ICT equipment, maintenance or support"),
+        (r"licen[cs]e", "Software licensing & renewals", "licences"),
+        (r"training|consultanc", "IT consultancy & training", "training or consultancy"),
+        (r"supply|delivery|installation", "Supply, delivery & installation management",
+         "supply, delivery or installation"),
     ]
-    for pat, capability in mapping:
-        if re.search(pat, text, re.I):
-            rows.append((capability, f"tender text matches /{pat}/"))
+    for pat, capability, topic in mapping:
+        if re.search(rf"\b(?:{pat})", text, re.I):
+            rows.append((capability, f"The notice mentions {topic}"))
     if not rows:
-        rows.append(("General IT/technology delivery", "no specific keyword match; review tender document manually"))
+        rows.append(("General IT/technology delivery", "Check the tender documents to confirm the fit"))
     return rows
 
 
@@ -128,8 +131,8 @@ def write_draft(path: str, rec, score_notes: list[str]) -> str:
         lines.append(f"| {cap} | {why} |")
     lines += [
         "",
-        "> TODO(human): open the tender document, list each stated requirement",
-        "> verbatim, and map it to a concrete GashoTech deliverable + reference.",
+        "> Matched from the notice's title and description. Check every requirement",
+        "> against the tender documents.",
         "",
         "## 3. Compliance checklist",
         "",
@@ -138,17 +141,11 @@ def write_draft(path: str, rec, score_notes: list[str]) -> str:
         lines.append(f"- [ ] {item}")
     lines += [
         "",
-        "## 4. Pricing (placeholder)",
+        "## 4. Pricing",
         "",
-        "| Line item | Qty | Unit price (KSh) | Total (KSh) |",
-        "|-----------|-----|------------------|-------------|",
-        "| TODO — item 1 from tender BoQ | | | |",
-        "| TODO — item 2 | | | |",
-        "| **Total bid sum** | | | |",
-        "",
-        "- [ ] Prices exclusive/inclusive of VAT as the tender requires (confirm)",
-        "- [ ] Bid security arranged and attached",
-        "- [ ] Priced schedule matches the tender's BoQ line-for-line",
+        "No prices are shown here. Build the priced schedule line by line from the bill",
+        "of quantities in the official tender documents, treat VAT as they require and",
+        "arrange any bid security they ask for.",
         "",
         "## Scoring notes (why Tender Finder ranked it here)",
         "",

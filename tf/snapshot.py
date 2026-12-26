@@ -96,6 +96,9 @@ def build_snapshot(*, ranked, top_picks, drafts: dict, source_results: list,
     picks = []
     for s in top_picks:
         r = s.record
+        draft = extract_draft_sections(drafts.get(r.uid, ""))
+        if not all(draft.values()):
+            continue  # the draft failed: no pick is better than an empty one
         picks.append({
             "rank": rank_of.get(r.uid, 0),
             "title": r.title,
@@ -103,7 +106,7 @@ def build_snapshot(*, ranked, top_picks, drafts: dict, source_results: list,
             "deadline": r.deadline or "",
             "total": int(s.scores["total"]),
             "url": r.source_url,
-            "draft": extract_draft_sections(drafts.get(r.uid, "")),
+            "draft": draft,
         })
 
     return {

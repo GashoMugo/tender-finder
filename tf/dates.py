@@ -23,9 +23,32 @@ _PAT_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _PAT_TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?\b", re.I)
 
 
+# A tag may not contain "<", so each scan stops at the next one.
+_TAG = re.compile(r"<(/?)([A-Za-z]*)(?![A-Za-z])[^<>]*>")
+
+
+def _drop_tags(text: str) -> str:
+    """Tags out, and the contents of <script>/<style> with them."""
+    out: list[str] = []
+    pos = 0
+    hidden = ""  # name of the script/style element we are inside
+    for m in _TAG.finditer(text):
+        closing, name = m.group(1), m.group(2).lower()
+        if hidden:
+            if closing and name == hidden:
+                hidden, pos = "", m.end()
+            continue
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        if not closing and name in ("script", "style"):
+            hidden = name
+    if not hidden:
+        out.append(text[pos:])
+    return " ".join(out)
+
+
 def strip_html(text: str) -> str:
-    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
+    text = _drop_tags(text)
     text = text.replace("&#038;", "&").replace("&amp;", "&")
     return re.sub(r"\s+", " ", text).strip()
 

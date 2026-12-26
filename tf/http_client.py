@@ -12,6 +12,8 @@ import urllib.robotparser
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .safety import scrub_contacts
+
 log = logging.getLogger("tenderfinder.http")
 
 # Keys dropped from any cached JSON body before it touches disk (no-PII rule).
@@ -23,20 +25,35 @@ PII_KEYS = {
     "subscribers", "team_members", "photo", "gender",
 }
 
+# Organisation-level fields and links: the free-text scrub leaves them as sent.
+KEEP_KEYS = {"email", "url", "link", "org_url", "guid"}
+
+MAX_BODY_BYTES = 5 * 1024 * 1024
+
+
+def _read_capped(resp) -> str:
+    data = resp.read(MAX_BODY_BYTES + 1)
+    if len(data) > MAX_BODY_BYTES:
+        raise FetchError(f"reply larger than {MAX_BODY_BYTES} bytes")
+    return data.decode("utf-8", "replace")
+
 
 def _scrub_pii(body: str) -> str:
-    """Recursively drop PII_KEYS from a JSON body; returns body unchanged if
-    it is not JSON (HTML pages carry no structured PII fields)."""
+    """Drop PII_KEYS from a JSON body and remove emails, phone numbers and ID
+    numbers from its free text (or from the whole body if it is not JSON)."""
     try:
         data = json.loads(body)
     except ValueError:
-        return body
+        return scrub_contacts(body)
 
     def walk(obj):
         if isinstance(obj, dict):
-            return {k: walk(v) for k, v in obj.items() if k not in PII_KEYS}
+            return {k: v if k in KEEP_KEYS and isinstance(v, str) else walk(v)
+                    for k, v in obj.items() if k not in PII_KEYS}
         if isinstance(obj, list):
             return [walk(x) for x in obj]
+        if isinstance(obj, str):
+            return scrub_contacts(obj)
         return obj
 
     return json.dumps(walk(data))
@@ -131,7 +148,7 @@ class HttpClient:
                 self.budget.requests += 1
                 req = urllib.request.Request(robots_url, headers={"User-Agent": self.cfg.user_agent})
                 with urllib.request.urlopen(req, timeout=self.cfg.request_timeout_seconds) as resp:
-                    rp.parse(resp.read().decode("utf-8", "replace").splitlines())
+                    rp.parse(_read_capped(resp).splitlines())
                 self._robots[origin] = rp
                 self._log(f"GET {robots_url} -> {resp.status} (robots loaded)")
             except Exception as exc:  # no robots.txt / unreachable -> allow, note it
@@ -162,7 +179,7 @@ class HttpClient:
                     url, headers={"User-Agent": self.cfg.user_agent, "Accept": "application/json,text/html,*/*"}
                 )
                 with urllib.request.urlopen(req, timeout=self.cfg.request_timeout_seconds) as resp:
-                    body = resp.read().decode("utf-8", "replace")
+                    body = _read_capped(resp)
                     status = resp.status
                 self._log(f"GET {url} -> {status} (attempt {attempt})")
                 if status == 200:
@@ -186,6 +203,10 @@ class HttpClient:
                     continue
                 if exc.code in (401, 403, 404):  # not transient: no point retrying
                     break
+            except FetchError as exc:  # oversized: asking again will not help
+                last_exc = exc
+                self._log(f"GET {url} -> {exc} (attempt {attempt})")
+                break
             except Exception as exc:  # URLError, timeout, ...
                 last_exc = exc
                 self._log(f"GET {url} -> ERROR {exc.__class__.__name__}: {exc} (attempt {attempt})")
